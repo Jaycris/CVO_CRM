@@ -90,6 +90,7 @@
                             @foreach ($agents as $agent)
                                 <option value="{{ $agent->id }}" @selected((int) $agentId === $agent->id)>
                                     {{ $agent->first_name }} {{ $agent->last_name }}
+                                    {{ $agent->trashed() ? '(Deleted account)' : '' }}
                                 </option>
                             @endforeach
                         </select>
@@ -197,7 +198,10 @@
                                     <td class="px-4 py-3 text-xs leading-5">{{ $activity->brand?->imprint_name ?? '-' }}</td>
                                 @endif
                                 <td class="px-4 py-3 text-xs font-semibold leading-5 text-slate-900 dark:text-zinc-100">
-                                    {{ trim(($agent?->first_name ?? '') . ' ' . ($agent?->last_name ?? '')) ?: '-' }}
+                                    {{ trim(($agent?->first_name ?? '') . ' ' . ($agent?->last_name ?? '')) ?: 'Agent #' . $row['agent_id'] }}
+                                    @if ($agent?->trashed())
+                                        <span class="block text-xs font-normal text-slate-500 dark:text-zinc-400">Deleted account</span>
+                                    @endif
                                     @if ($isAdmin && $activity->activity_type !== 'commission_adjustment')
                                         <span class="block text-xs font-normal text-slate-500 dark:text-zinc-400">{{ $row['commission_profile_name'] }}</span>
                                         <span class="block text-xs font-normal text-slate-500 dark:text-zinc-400">

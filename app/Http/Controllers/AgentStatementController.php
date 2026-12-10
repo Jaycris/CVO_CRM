@@ -145,8 +145,9 @@ class AgentStatementController extends Controller
             ->unique()
             ->values();
         $agents = $canViewAll
-            ? User::query()
+            ? User::withTrashed()
                 ->with('brand')
+                ->where(fn ($query) => $query->whereNull('deleted_at')->orWhereIn('id', $agentIds))
                 ->where(function ($query) use ($agentIds) {
                     $query->where(function ($query) {
                         $query->where('department', 'Sales')

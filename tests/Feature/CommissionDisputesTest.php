@@ -89,6 +89,32 @@ class CommissionDisputesTest extends TestCase
         $this->assertEquals(300, $this->rows('2026-09', $agent)->sum('usd_total'));
     }
 
+    public function test_deleted_agents_remain_identified_on_carried_balances_and_in_the_statement_filter(): void
+    {
+        [$payment, $agent] = $this->sale(2000, '2026-09-10');
+        $agent->update(['first_name' => 'Historical', 'last_name' => 'Agent']);
+        $this->transition($payment, 'Dispute');
+        $agent->delete();
+        $this->travelTo(Carbon::parse('2026-12-07 12:00:00'));
+
+        $rows = $this->rows('2026-12', $agent);
+        $this->assertCount(1, $rows);
+        $this->assertEquals($agent->id, $rows->first()['agent']->id);
+        $this->assertSame('Historical', $rows->first()['agent']->first_name);
+        $this->assertTrue($rows->first()['agent']->trashed());
+        $this->assertEquals(-300, $rows->sum('usd_total'));
+
+        $role = Role::firstOrCreate(['name' => 'Admin'], ['slug' => 'admin', 'department' => 'Admin']);
+        $admin = User::factory()->create(['role_id' => $role->id, 'brand_id' => $agent->brand_id]);
+        $page = $this->actingAs($admin)->get(route('reports.agent-statements.index', ['month' => '2026-12']))
+            ->assertOk()->assertSee('Historical Agent')->assertSee('Deleted account')
+            ->assertSee('Negative balance brought forward');
+        $this->assertTrue($page->viewData('agents')->contains('id', $agent->id));
+        $this->assertEquals(-300, $page->viewData('totals')['usd_total']);
+        $this->actingAs($admin)->get(route('reports.agent-statements.index', ['month' => '2026-12', 'agent_id' => $agent->id]))
+            ->assertOk()->assertSee('Historical Agent')->assertSee('Negative balance brought forward');
+    }
+
     public function test_adjustments_are_scoped_to_the_agent_and_brand(): void
     {
         [$payment, $agent] = $this->sale(2000, '2026-09-10');

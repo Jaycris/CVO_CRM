@@ -26,7 +26,7 @@ class CommissionAdjustment extends Model
 
     public function agent()
     {
-        return $this->belongsTo(User::class);
+        return $this->belongsTo(User::class)->withTrashed();
     }
 
     public function brand()
