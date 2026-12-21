@@ -1,0 +1,160 @@
+<?php
+
+namespace Tests\Feature;
+
+use App\Models\{Brand, Lead, LeadAssignmentHistory, Permission, Role, SalesActivity, SalesEndorsement, SalesPayment, User};
+use App\Support\SalesActivitySync;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Notification;
+use Tests\TestCase;
+
+class DirectLeadTest extends TestCase
+{
+    use RefreshDatabase;
+
+    private Brand $brand;
+    private Brand $other;
+    private User $manager;
+    private User $agent;
+
+    protected function migrateFreshUsing(): array
+    {
+        return ['--path' => array_values(array_filter(glob(database_path('migrations/*.php')), fn ($path) => basename($path) !== '2026_09_25_000003_add_monthly_period_to_reward_unlocks.php')), '--realpath' => true];
+    }
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+        Notification::fake();
+        $this->brand = Brand::firstOrCreate(['imprint_name' => 'Inkspire Media House'], ['is_sales_brand' => true]);
+        $this->brand->update(['is_sales_brand' => true]);
+        $this->other = Brand::create(['imprint_name' => 'Horizon Maple Media', 'is_sales_brand' => true]);
+        $this->manager = $this->user('Admin', $this->brand);
+        $this->agent = $this->user('Direct Sales Agent', $this->brand, ['department' => 'Sales', 'is_commission_eligible' => true]);
+        $permission = Permission::firstOrCreate(['key' => 'view_assigned_leads'], ['label' => 'Assigned leads', 'group' => 'Leads']);
+        $this->agent->role->permissionRecords()->syncWithoutDetaching([$permission->id]);
+        $this->actingAs($this->manager);
+    }
+
+    private function user(string $roleName, Brand $brand, array $attributes = []): User
+    {
+        $role = Role::firstOrCreate(['name' => $roleName], ['slug' => str($roleName)->slug()->toString(), 'department' => 'Administration']);
+        return User::factory()->create($attributes + ['role_id' => $role->id, 'brand_id' => $brand->id, 'department' => 'Administration']);
+    }
+
+    private function payload(array $extra = []): array
+    {
+        return array_replace(['brand_id' => $this->brand->id, 'assigned_to' => $this->agent->id,
+            'book_title' => 'Direct Lead Book', 'author_name' => 'Management Author',
+            'phone_numbers' => '5551234567', 'email' => 'direct@example.com'], $extra);
+    }
+
+    public function test_admin_ceo_and_coo_can_create_and_assign_with_audited_source_and_agent_visibility(): void
+    {
+        foreach (['Admin', 'CEO', 'COO'] as $index => $role) {
+            $manager = $role === 'Admin' ? $this->manager : $this->user($role, $this->brand);
+            $this->actingAs($manager)->get(route('leads.direct.create'))->assertOk()->assertSee('Save &amp; Assign', false);
+            $this->post(route('leads.direct.store'), $this->payload(['book_title' => 'Direct book '.$index,
+                'author_name' => 'Author '.$index, 'phone_numbers' => '555000000'.$index, 'email' => 'lead'.$index.'@example.com']))
+                ->assertSessionHasNoErrors()->assertRedirect(route('leads.direct'));
+            $lead = Lead::latest('id')->firstOrFail();
+            $this->assertSame('management', $lead->lead_source);
+            $this->assertEquals($manager->id, $lead->created_by);
+            $this->assertEquals($this->agent->id, $lead->assigned_to);
+            $this->assertNotNull($lead->assigned_date);
+            $this->assertNull($lead->verified_at);
+            $this->assertDatabaseHas('lead_assignment_histories', ['lead_id' => $lead->id, 'agent_id' => $this->agent->id, 'assigned_by' => $manager->id]);
+            $this->get(route('leads.direct'))->assertOk()->assertSee('Direct book '.$index)->assertSee('Source: Management');
+        }
+        $this->assertDatabaseCount('leads', 3);
+        $this->assertDatabaseCount('lead_assignment_histories', 3);
+        $this->actingAs($this->agent)->get(route('leads.new'))->assertOk()->assertSee('Direct book 0');
+        $this->get(route('leads.assigned'))->assertOk()->assertSee('Direct book 0');
+    }
+
+    public function test_non_management_roles_cannot_access_direct_routes_even_with_create_and_assign_permissions(): void
+    {
+        $miner = $this->user('Lead Miner', $this->brand, ['department' => 'Lead Generation']);
+        $permissions = Permission::whereIn('key', ['create_leads', 'assign_leads'])->pluck('id');
+        $miner->role->permissionRecords()->syncWithoutDetaching($permissions);
+        foreach ([$miner, $this->agent] as $user) {
+            $this->actingAs($user)->get(route('leads.direct'))->assertForbidden();
+            $this->get(route('leads.direct.create'))->assertForbidden();
+            $this->post(route('leads.direct.store'), $this->payload())->assertForbidden();
+        }
+        $this->assertDatabaseCount('leads', 0);
+    }
+
+    public function test_source_is_preserved_after_unassignment_and_excluded_from_mine_leads_and_mining_counts(): void
+    {
+        $this->post(route('leads.direct.store'), $this->payload())->assertSessionHasNoErrors();
+        $lead = Lead::firstOrFail();
+        $this->post(route('leads.unassign'), ['lead_ids' => [$lead->id], 'return_to' => route('leads.direct')])->assertSessionHasNoErrors();
+        $this->assertSame('management', $lead->fresh()->lead_source);
+        // Even resetting the workflow cannot turn a management lead into mined production.
+        $lead->update(['lead_generation_stage' => null]);
+        Lead::create(['brand_id' => $this->brand->id, 'created_by' => $this->manager->id,
+            'book_title' => 'Normal mined lead', 'author_name' => 'Mined Author', 'phone_numbers' => ['5559999999']]);
+        $this->get(route('leads.index'))->assertOk()->assertDontSee('Direct Lead Book')->assertSee('Normal mined lead');
+        $this->get(route('leads.my'))->assertOk()->assertDontSee('Direct Lead Book')->assertSee('Normal mined lead');
+        $this->get(route('leads.direct'))->assertOk()->assertSee('Direct Lead Book');
+        $this->assertEquals(1, $this->manager->minedLeads()->count());
+    }
+
+    public function test_brand_access_and_assignee_eligibility_are_enforced_and_shared_agents_are_supported(): void
+    {
+        $restricted = $this->user('CEO', $this->brand);
+        $this->actingAs($restricted)->post(route('leads.direct.store'), $this->payload(['brand_id' => $this->other->id]))->assertForbidden();
+        $this->actingAs($this->manager)->post(route('leads.direct.store'), $this->payload(['brand_id' => $this->other->id]))->assertSessionHasErrors('assigned_to');
+        $this->agent->update(['multiple_brands_enabled' => true]);
+        $this->agent->accessibleBrands()->sync([$this->brand->id, $this->other->id]);
+        $this->post(route('leads.direct.store'), $this->payload(['brand_id' => $this->other->id]))->assertSessionHasNoErrors();
+        $this->assertEquals($this->other->id, Lead::firstOrFail()->brand_id);
+        $this->assertEquals($this->brand->id, $this->agent->fresh()->brand_id);
+    }
+
+    public function test_inactive_ineligible_deleted_or_non_sales_assignees_are_rejected_without_partial_records(): void
+    {
+        foreach ([['suspended_at' => now()], ['is_commission_eligible' => false], ['department' => 'Production']] as $attributes) {
+            $original = $this->agent->getAttributes();
+            $this->agent->update($attributes);
+            $this->post(route('leads.direct.store'), $this->payload())->assertSessionHasErrors('assigned_to');
+            $this->agent->setRawAttributes($original)->save();
+        }
+        $this->agent->delete();
+        $this->post(route('leads.direct.store'), $this->payload())->assertSessionHasErrors('assigned_to');
+        $this->assertDatabaseCount('leads', 0);
+        $this->assertDatabaseCount('lead_assignment_histories', 0);
+    }
+
+    public function test_duplicates_are_blocked_and_source_cannot_be_spoofed_on_normal_creation(): void
+    {
+        $this->post(route('leads.direct.store'), $this->payload())->assertSessionHasNoErrors();
+        $this->post(route('leads.direct.store'), $this->payload())->assertSessionHasErrors('phone_numbers');
+        $this->post(route('leads.store'), $this->payload(['author_name' => 'Normal Author', 'book_title' => 'Normal Book',
+            'phone_numbers' => '5557777777', 'email' => 'normal@example.com', 'lead_source' => 'management']))->assertSessionHasNoErrors();
+        $normal = Lead::where('book_title', 'Normal Book')->firstOrFail();
+        $this->assertSame('mined', $normal->lead_source);
+        $this->assertNull($normal->assigned_to);
+        $this->assertDatabaseCount('leads', 2);
+        $this->assertDatabaseCount('lead_assignment_histories', 1);
+    }
+
+    public function test_management_lead_sales_do_not_credit_the_creator_as_a_lead_miner(): void
+    {
+        $this->post(route('leads.direct.store'), $this->payload())->assertSessionHasNoErrors();
+        $lead = Lead::firstOrFail();
+        $endorsement = SalesEndorsement::create(['brand_id' => $this->brand->id, 'agent_id' => $this->agent->id,
+            'lead_id' => $lead->id, 'author_name' => $lead->author_name, 'book_title' => $lead->book_title,
+            'contact_number' => '5551234567', 'email' => 'direct@example.com', 'street_name' => 'Street',
+            'city_state' => 'City', 'zip_code' => '1000', 'isbn' => '123', 'payment' => 'Full Payment', 'remarks' => '',
+            'services' => 'Direct service', 'amount' => 1000]);
+        $payment = SalesPayment::create(['brand_id' => $this->brand->id, 'sales_endorsement_id' => $endorsement->id,
+            'amount' => 1000, 'payment_method' => 'Card', 'status' => 'Payment Success', 'sold_date' => today()]);
+        SalesActivitySync::sync($payment);
+        $activity = SalesActivity::where('sales_payment_id', $payment->id)->firstOrFail();
+        $this->assertNull($activity->lead_miner_id);
+        $this->assertEquals($this->agent->id, $activity->agent_id);
+        $this->assertEquals(1000, $activity->amount);
+    }
+}

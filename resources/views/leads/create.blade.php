@@ -1,14 +1,14 @@
 <x-app-layout>
     <x-slot name="header">
-        Create Lead
+        {{ ($isDirectLead ?? false) ? 'Add Direct Lead' : 'Create Lead' }}
     </x-slot>
 
     <div class="space-y-6">
         <div class="flex items-center justify-between gap-4">
             <div>
-                <h1 class="text-2xl font-bold text-slate-900 dark:text-zinc-100">Create Lead</h1>
+                <h1 class="text-2xl font-bold text-slate-900 dark:text-zinc-100">{{ ($isDirectLead ?? false) ? 'Add Direct Lead' : 'Create Lead' }}</h1>
                 <p class="mt-1 text-sm text-slate-500 dark:text-zinc-400">
-                    Add author and book details for lead generation tracking.
+                    {{ ($isDirectLead ?? false) ? 'Add a management-provided lead and assign it directly to an eligible sales agent.' : 'Add author and book details for lead generation tracking.' }}
                 </p>
             </div>
 
@@ -19,9 +19,34 @@
         </div>
 
         <div class="rounded-2xl bg-white p-6 shadow-sm ring-1 ring-slate-200 dark:bg-zinc-900 dark:ring-zinc-800">
-            <form method="POST" action="{{ route('leads.store') }}" class="space-y-5">
+            <form method="POST" action="{{ route(($isDirectLead ?? false) ? 'leads.direct.store' : 'leads.store') }}" class="space-y-5">
                 @csrf
                 <input type="hidden" name="return_to" value="{{ $returnTo }}">
+                @if ($isDirectLead ?? false)
+                    <div x-data="{ brand: @js((string) old('brand_id', $directBrands->first()?->id)) }" class="grid grid-cols-1 gap-5 md:grid-cols-2">
+                        <div>
+                            <label for="brand_id" class="mb-2 block text-sm font-medium text-slate-700 dark:text-zinc-300">Brand <span class="text-rose-600">*</span></label>
+                            <select id="brand_id" name="brand_id" x-model="brand" x-on:change="$refs.assignee.value = ''" required class="w-full rounded-xl border-slate-300 px-4 py-3 text-sm dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100">
+                                @foreach ($directBrands as $brand)
+                                    <option value="{{ $brand->id }}" @selected((int) old('brand_id', $directBrands->first()?->id) === $brand->id)>{{ $brand->imprint_name }}</option>
+                                @endforeach
+                            </select>
+                            <x-input-error :messages="$errors->get('brand_id')" class="mt-2" />
+                        </div>
+                        <div>
+                            <label for="assigned_to" class="mb-2 block text-sm font-medium text-slate-700 dark:text-zinc-300">Assign to agent <span class="text-rose-600">*</span></label>
+                            <select id="assigned_to" name="assigned_to" x-ref="assignee" required class="w-full rounded-xl border-slate-300 px-4 py-3 text-sm dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100">
+                                <option value="">Select an agent</option>
+                                @foreach ($directAssignees as $agent)
+                                    @php($eligibleBrandIds = $directBrands->filter(fn ($brand) => \App\Support\BrandScope::canAccessBrand($agent, $brand->id))->pluck('id')->values()->all())
+                                    <option value="{{ $agent->id }}" x-bind:disabled="!@js($eligibleBrandIds).includes(Number(brand))" @selected((int) old('assigned_to') === $agent->id)>{{ $agent->first_name }} {{ $agent->last_name }}</option>
+                                @endforeach
+                            </select>
+                            <x-input-error :messages="$errors->get('assigned_to')" class="mt-2" />
+                        </div>
+                    </div>
+                    <p class="text-sm text-slate-500 dark:text-zinc-400">Source: Management. Direct leads are excluded from Mine Leads and lead miner production.</p>
+                @endif
 
                 <div class="grid grid-cols-1 gap-5 md:grid-cols-2">
                     <div>
@@ -129,7 +154,7 @@
 
                     <button type="submit"
                             class="rounded-xl bg-zinc-950 px-5 py-3 text-sm font-semibold text-amber-100 shadow-sm hover:bg-black focus:outline-none focus:ring-2 focus:ring-amber-500 focus:ring-offset-2 dark:bg-amber-400 dark:text-zinc-950">
-                        Create Lead
+                        {{ ($isDirectLead ?? false) ? 'Save & Assign' : 'Create Lead' }}
                     </button>
                 </div>
             </form>

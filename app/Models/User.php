@@ -165,7 +165,14 @@ class User extends Authenticatable implements MustVerifyEmail
 
     public function minedLeads()
     {
-        return $this->hasMany(Lead::class, 'created_by');
+        return $this->hasMany(Lead::class, 'created_by')->where('lead_source', 'mined');
+    }
+
+    public function canManageDirectLeads(): bool
+    {
+        return in_array(strtolower((string) $this->role?->name), [
+            'admin', 'ceo', 'coo', 'chief executive officer', 'chief operating officer',
+        ], true);
     }
 
     public function verifiedLeads()

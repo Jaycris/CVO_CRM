@@ -357,7 +357,8 @@
                 $showNewLeadsLink = ($canViewAssignedLeads || $canSelfMineAndWorkLeads) && ! $isAdmin && $departmentName === 'Sales';
                 $showAssignedLeadsLink = $canViewAssignedLeadsMonitor;
                 $canViewTeamLeads = $isAdmin || auth()->user()->hasPermission('view_team_leads');
-                $canViewAnyLeadPage = $canViewAllLeads
+                $canManageDirectLeads = auth()->user()->canManageDirectLeads();
+                $canViewAnyLeadPage = $canManageDirectLeads || $canViewAllLeads
                     || $canViewMyLeads
                     || $canViewVerificationQueue
                     || $canViewUnassignedLeads
@@ -601,6 +602,9 @@
                              x-transition:leave-start="translate-y-0 opacity-100"
                              x-transition:leave-end="-translate-y-1 opacity-0"
                              class="ml-7 space-y-1 border-l border-slate-200 pl-3 dark:border-zinc-800">
+                            @if ($canManageDirectLeads)
+                                <a href="{{ route('leads.direct') }}" class="{{ $sidebarSubLink(request()->routeIs('leads.direct*')) }}">Direct Leads</a>
+                            @endif
                             @if ($canViewAllLeads)
                                 <a href="{{ route('leads.index') }}" class="{{ $sidebarSubLink(request()->routeIs('leads.index')) }}">
                                     Mine Leads
@@ -737,6 +741,10 @@
                         <p class="px-3 text-xs font-semibold uppercase tracking-wide text-slate-400 dark:text-zinc-500">
                             Leads
                         </p>
+
+                        @if ($canManageDirectLeads)
+                            <a href="{{ route('leads.direct') }}" class="{{ $sidebarLink(request()->routeIs('leads.direct*')) }} mt-2">Direct Leads</a>
+                        @endif
 
                         @if ($canViewAllLeads)
                             <a href="{{ route('leads.index') }}" class="{{ $sidebarLink(request()->routeIs('leads.index')) }} mt-2">

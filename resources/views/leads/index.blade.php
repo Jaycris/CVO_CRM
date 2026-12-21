@@ -50,6 +50,9 @@
                 </p>
             </div>
 
+            @if (auth()->user()->canManageDirectLeads())
+                <a href="{{ route('leads.direct.create') }}" class="rounded-xl bg-zinc-950 px-5 py-3 text-sm font-semibold text-amber-100 shadow-sm hover:bg-black dark:bg-amber-400 dark:text-zinc-950">+ Add Direct Lead</a>
+            @endif
             @if ($canCreateLead && ($viewMode ?? 'all') === 'mine')
                 <div class="flex flex-wrap gap-2">
                     <a href="{{ route('leads.import', ['return_to' => request()->fullUrl()]) }}"
@@ -492,6 +495,9 @@
                                             title="View lead details"
                                             class="block max-w-full text-left font-semibold leading-snug text-slate-900 hover:text-amber-700 dark:text-zinc-100 dark:hover:text-amber-300">
                                         <span class="line-clamp-2">{{ $lead->book_title }}</span>
+                                        @if ($lead->lead_source === 'management')
+                                            <span class="mt-1 block text-xs font-medium text-slate-500 dark:text-zinc-400">Source: Management</span>
+                                        @endif
                                         @if ($lead->lead_tag)
                                             <span @class([
                                                 'mt-2 inline-flex rounded-full px-2 py-0.5 text-[11px] font-bold uppercase tracking-wide',

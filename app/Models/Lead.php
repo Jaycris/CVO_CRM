@@ -14,6 +14,7 @@ class Lead extends Model
     protected $fillable = [
         'brand_id',
         'created_by',
+        'lead_source',
         'publisher',
         'book_title',
         'author_name',

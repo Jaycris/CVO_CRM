@@ -3,6 +3,7 @@
 namespace App\Http\Controllers;
 
 use App\Models\Lead;
+use App\Models\Brand;
 use App\Models\LeadAssignmentHistory;
 use App\Models\SalesEndorsement;
 use App\Models\SalesPayment;
@@ -32,6 +33,56 @@ class LeadController extends Controller
     public function myLeads(Request $request): View
     {
         return $this->leadIndexView('mine', $request);
+    }
+
+    public function directLeads(Request $request): View
+    {
+        return $this->leadIndexView('direct', $request);
+    }
+
+    public function createDirect(Request $request): View
+    {
+        abort_unless($request->user()->canManageDirectLeads(), 403);
+        $brands = Brand::where('is_sales_brand', true)
+            ->tap(fn ($query) => BrandScope::apply($query, $request->user(), 'id'))
+            ->orderBy('imprint_name')->get();
+        $assignees = User::with(['role', 'brand', 'accessibleBrands'])
+            ->where('department', 'Sales')->where('is_commission_eligible', true)->whereNull('suspended_at')
+            ->orderBy('first_name')->orderBy('last_name')->get()
+            ->filter(fn ($user) => $brands->contains(fn ($brand) => BrandScope::canAccessBrand($user, $brand->id)));
+
+        return view('leads.create', ['returnTo' => route('leads.direct'), 'canSelfMineAndWork' => false,
+            'isDirectLead' => true, 'directBrands' => $brands, 'directAssignees' => $assignees]);
+    }
+
+    public function storeDirect(Request $request): RedirectResponse
+    {
+        abort_unless($request->user()->canManageDirectLeads(), 403);
+        $validated = $request->validate([
+            'brand_id' => ['required', 'integer', Rule::exists('brands', 'id')->where('is_sales_brand', true)],
+            'assigned_to' => ['required', 'integer'],
+        ]);
+        abort_unless(BrandScope::canAccessBrand($request->user(), $validated['brand_id']), 403);
+        $leadData = $this->validatedLeadData($request, false);
+        $lead = DB::transaction(function () use ($request, $validated, $leadData) {
+            $agent = User::with(['role', 'brand', 'accessibleBrands'])->whereKey($validated['assigned_to'])->lockForUpdate()->first();
+            if (! $agent || $agent->department !== 'Sales' || ! $this->userCanReceiveLeadAssignment($agent)
+                || ! BrandScope::canAccessBrand($agent, $validated['brand_id'])) {
+                throw ValidationException::withMessages(['assigned_to' => 'Select an active, commission-eligible Sales agent for this brand.']);
+            }
+            $lead = $this->createLeadWithDuplicateGuard($leadData, $request, [
+                'brand_id' => $validated['brand_id'], 'lead_source' => 'management',
+                'assigned_to' => $agent->id, 'assigned_date' => now()->toDateString(),
+            ]);
+            LeadAssignmentHistory::create(['lead_id' => $lead->id, 'agent_id' => $agent->id,
+                'assigned_by' => $request->user()->id, 'assigned_at' => now()]);
+            return $lead;
+        });
+        $agent = $lead->assignedUser;
+        if ($this->userCanReceiveNotification($agent, 'view_assigned_leads')) {
+            $agent->notify(new LeadAssignedNotification($lead, 1));
+        }
+        return redirect()->route('leads.direct')->with('success', 'Direct lead created and assigned successfully.');
     }
 
     public function verificationQueue(): View
@@ -159,7 +210,8 @@ class LeadController extends Controller
         }
 
         match ($viewMode) {
-            'mine' => $query->where('created_by', $request?->user()?->id)
+            'direct' => $query->where('lead_source', 'management'),
+            'mine' => $query->where('lead_source', 'mined')->where('created_by', $request?->user()?->id)
                 ->whereNull('assigned_to')
                 ->whereNull('returned_at')
                 ->whereNull('sales_stage')
@@ -211,7 +263,7 @@ class LeadController extends Controller
             'sales_sold' => $query->where('sales_stage', 'sold')->whereNull('returned_at')->whereNull('archived_at')
                 ->where('assigned_to', $request?->user()->id),
             'sales_refunds' => $query->whereRaw('1 = 0'),
-            default => $query->whereNull('assigned_to')
+            default => $query->where('lead_source', 'mined')->whereNull('assigned_to')
                 ->whereNull('returned_at')
                 ->whereNull('sales_stage')
                 ->whereNull('archived_at')
@@ -1456,6 +1508,7 @@ class LeadController extends Controller
                 ...$leadData,
                 'brand_id' => BrandScope::userBrandId($request->user()),
                 'created_by' => $request->user()->id,
+                'lead_source' => 'mined',
                 ...$extra,
             ]);
         });
@@ -2148,6 +2201,10 @@ class LeadController extends Controller
 
     private function ensureCanViewLeadMode(string $viewMode, ?Request $request): void
     {
+        if ($viewMode === 'direct') {
+            abort_unless($request?->user()?->canManageDirectLeads(), 403);
+            return;
+        }
         if ($this->userIsAdmin($request)) {
             return;
         }
@@ -2355,6 +2412,7 @@ class LeadController extends Controller
         }
 
         $miningPoolQuery = (clone $leadQuery)
+            ->where('lead_source', 'mined')
             ->whereNull('assigned_to')
             ->whereNull('returned_at')
             ->whereNull('lead_generation_stage');
@@ -2390,6 +2448,7 @@ class LeadController extends Controller
     private function leadPageCopy(string $viewMode): array
     {
         return match ($viewMode) {
+            'direct' => ['Direct Leads', 'Management-provided leads assigned directly to Sales.'],
             'mine' => [
                 'My Leads',
                 'View leads you added or imported.',

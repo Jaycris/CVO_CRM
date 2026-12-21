@@ -52,6 +52,7 @@ class LeadSaleCreditController extends Controller
             ])
             ->whereIn('status', ['Payment Success', 'Refund', 'Dispute'])
             ->whereHas('endorsement.lead')
+            ->when($creditType === 'mined', fn ($query) => $query->whereHas('endorsement.lead', fn ($query) => $query->where('lead_source', 'mined')))
             ->tap(fn ($query) => BrandScope::apply($query, $request->user()))
             ->when(! $canSeeFullDetails, function ($query) use ($request, $creditType) {
                 $column = $creditType === 'verified' ? 'verified_by' : 'created_by';

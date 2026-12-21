@@ -80,6 +80,9 @@ Route::get('/dashboard', function () {
     $isAdmin = $roleName === 'Admin';
 
     $leadPoolQuery = Lead::query()->whereNull('sales_stage')->whereNull('archived_at')->whereNull('disposed_at');
+    if ($departmentName === 'Lead Generation' && ! $isAdmin) {
+        $leadPoolQuery->where('lead_source', 'mined');
+    }
     BrandScope::apply($leadPoolQuery, $user);
     $verifiedLeadsQuery = (clone $leadPoolQuery)->whereNotNull('verified_at');
     $salesPipelineQuery = Lead::query()
@@ -453,6 +456,9 @@ Route::middleware('auth')->group(function () {
     });
 
     Route::get('/leads', [LeadController::class, 'index'])->name('leads.index');
+    Route::get('/leads/direct', [LeadController::class, 'directLeads'])->name('leads.direct');
+    Route::get('/leads/direct/create', [LeadController::class, 'createDirect'])->name('leads.direct.create');
+    Route::post('/leads/direct', [LeadController::class, 'storeDirect'])->name('leads.direct.store');
     Route::get('/leads/sidebar-counts', [LeadController::class, 'sidebarCounts'])->name('leads.sidebar-counts');
     Route::get('/leads/my', [LeadController::class, 'myLeads'])->name('leads.my');
     Route::get('/leads/verification-queue', [LeadController::class, 'verificationQueue'])->name('leads.verification-queue');

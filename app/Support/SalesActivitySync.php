@@ -44,7 +44,7 @@ class SalesActivitySync
                 'lead_id' => $endorsement->lead_id,
                 'agent_id' => $endorsement->agent_id,
                 'frankie_agent_id' => $endorsement->frankie_agent_id,
-                'lead_miner_id' => $lead?->created_by,
+                'lead_miner_id' => $lead?->lead_source === 'management' ? null : $lead?->created_by,
                 'verifier_id' => $lead?->verified_by,
                 'service_id' => $endorsement->service_id,
                 'activity_type' => 'payment_success',
