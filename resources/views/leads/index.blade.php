@@ -216,7 +216,7 @@
                     <div>
                         <h2 class="font-semibold text-slate-900 dark:text-zinc-100">{{ $pageTitle ?? 'Lead Generation' }} Directory</h2>
                         @if ($showSelectionControls)
-                            <p role="status" aria-live="polite" aria-atomic="true" class="mt-1 text-sm font-semibold text-amber-700 dark:text-amber-300">
+                            <p x-cloak x-show="hasSelection()" role="status" aria-live="polite" aria-atomic="true" class="mt-1 text-sm font-semibold text-amber-700 dark:text-amber-300">
                                 <span x-text="selectedLeadIds.length">0</span> selected
                             </p>
                         @endif
