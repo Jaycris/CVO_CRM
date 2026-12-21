@@ -60,29 +60,73 @@ class LeadController extends Controller
         abort_unless($request->user()->canManageDirectLeads(), 403);
         $validated = $request->validate([
             'brand_id' => ['required', 'integer', Rule::exists('brands', 'id')->where('is_sales_brand', true)],
-            'assigned_to' => ['required', 'integer'],
+            'assigned_to' => ['nullable', 'integer'],
+            'add_another' => ['nullable', 'boolean'],
         ]);
         abort_unless(BrandScope::canAccessBrand($request->user(), $validated['brand_id']), 403);
         $leadData = $this->validatedLeadData($request, false);
         $lead = DB::transaction(function () use ($request, $validated, $leadData) {
-            $agent = User::with(['role', 'brand', 'accessibleBrands'])->whereKey($validated['assigned_to'])->lockForUpdate()->first();
-            if (! $agent || $agent->department !== 'Sales' || ! $this->userCanReceiveLeadAssignment($agent)
-                || ! BrandScope::canAccessBrand($agent, $validated['brand_id'])) {
+            $agent = isset($validated['assigned_to'])
+                ? User::with(['role', 'brand', 'accessibleBrands'])->whereKey($validated['assigned_to'])->lockForUpdate()->first() : null;
+            if (isset($validated['assigned_to']) && (! $agent || $agent->department !== 'Sales' || ! $this->userCanReceiveLeadAssignment($agent)
+                || ! BrandScope::canAccessBrand($agent, $validated['brand_id']))) {
                 throw ValidationException::withMessages(['assigned_to' => 'Select an active, commission-eligible Sales agent for this brand.']);
             }
             $lead = $this->createLeadWithDuplicateGuard($leadData, $request, [
                 'brand_id' => $validated['brand_id'], 'lead_source' => 'management',
-                'assigned_to' => $agent->id, 'assigned_date' => now()->toDateString(),
+                'assigned_to' => $agent?->id, 'assigned_date' => $agent ? now()->toDateString() : null,
             ]);
-            LeadAssignmentHistory::create(['lead_id' => $lead->id, 'agent_id' => $agent->id,
-                'assigned_by' => $request->user()->id, 'assigned_at' => now()]);
+            if ($agent) {
+                LeadAssignmentHistory::create(['lead_id' => $lead->id, 'agent_id' => $agent->id,
+                    'assigned_by' => $request->user()->id, 'assigned_at' => now()]);
+            }
             return $lead;
         });
         $agent = $lead->assignedUser;
-        if ($this->userCanReceiveNotification($agent, 'view_assigned_leads')) {
+        if ($agent && $this->userCanReceiveNotification($agent, 'view_assigned_leads')) {
             $agent->notify(new LeadAssignedNotification($lead, 1));
         }
-        return redirect()->route('leads.direct')->with('success', 'Direct lead created and assigned successfully.');
+        return redirect()->route($request->boolean('add_another') ? 'leads.direct.create' : 'leads.direct')
+            ->with('success', $agent ? 'Direct lead created and assigned successfully.' : 'Direct lead saved. You can assign it later from Direct Leads.');
+    }
+
+    public function assignDirect(Request $request): RedirectResponse
+    {
+        abort_unless($request->user()->canManageDirectLeads(), 403);
+        $validated = $request->validate([
+            'lead_ids' => ['required', 'array', 'min:1', 'max:500'],
+            'lead_ids.*' => ['required', 'integer', 'distinct'],
+            'assigned_to' => ['required', 'integer'],
+        ]);
+        [$agent, $leads] = DB::transaction(function () use ($request, $validated) {
+            $agent = User::with(['role', 'brand', 'accessibleBrands'])->whereKey($validated['assigned_to'])->lockForUpdate()->first();
+            if (! $agent || $agent->department !== 'Sales' || ! $this->userCanReceiveLeadAssignment($agent)) {
+                throw ValidationException::withMessages(['assigned_to' => 'Select an active, commission-eligible Sales agent.']);
+            }
+            $leads = Lead::whereIn('id', $validated['lead_ids'])->where('lead_source', 'management')
+                ->whereNull('assigned_to')->whereNull('returned_at')->whereNull('archived_at')->whereNull('disposed_at')
+                ->whereNull('sales_stage')->orderBy('id')->lockForUpdate()->get();
+            if ($leads->count() !== count($validated['lead_ids'])) {
+                throw ValidationException::withMessages(['lead_ids' => 'Select only active, unassigned Direct Leads. Refresh the list before trying again.']);
+            }
+            foreach ($leads as $lead) {
+                abort_unless(BrandScope::canAccessBrand($request->user(), $lead->brand_id), 403);
+                if (! BrandScope::canAccessBrand($agent, $lead->brand_id)) {
+                    throw ValidationException::withMessages(['assigned_to' => 'The selected agent must be eligible for every selected lead\'s brand.']);
+                }
+            }
+            foreach ($leads as $lead) {
+                $lead->update(['assigned_to' => $agent->id, 'assigned_date' => now()->toDateString(),
+                    'lead_generation_stage' => null, 'verification_assigned_to' => null]);
+                LeadAssignmentHistory::create(['lead_id' => $lead->id, 'agent_id' => $agent->id,
+                    'assigned_by' => $request->user()->id, 'assigned_at' => now()]);
+            }
+            return [$agent, $leads];
+        });
+        if ($this->userCanReceiveNotification($agent, 'view_assigned_leads')) {
+            $agent->notify(new LeadAssignedNotification($leads->count() === 1 ? $leads->first() : null, $leads->count()));
+        }
+        return redirect()->route('leads.direct')->with('success', 'Selected Direct Leads assigned successfully.');
     }
 
     public function verificationQueue(): View
@@ -210,7 +254,7 @@ class LeadController extends Controller
         }
 
         match ($viewMode) {
-            'direct' => $query->where('lead_source', 'management'),
+            'direct' => $query->where('lead_source', 'management')->whereNull('archived_at'),
             'mine' => $query->where('lead_source', 'mined')->where('created_by', $request?->user()?->id)
                 ->whereNull('assigned_to')
                 ->whereNull('returned_at')
@@ -277,6 +321,7 @@ class LeadController extends Controller
         $salesAssignees = User::with('role')
             ->whereNull('suspended_at')
             ->where('is_commission_eligible', true)
+            ->when($viewMode === 'direct', fn ($query) => $query->where('department', 'Sales'))
             ->when(! BrandScope::canAccessAllBrands($request?->user()), function ($query) use ($request) {
                 BrandScope::applyToUsers($query, BrandScope::allowedBrandIds($request?->user()));
             })
@@ -2245,6 +2290,15 @@ class LeadController extends Controller
 
     private function summaryCards(string $viewMode, ?Request $request = null): array
     {
+        if ($viewMode === 'direct') {
+            $direct = Lead::where('lead_source', 'management')->whereNull('archived_at')->whereNull('disposed_at');
+            BrandScope::apply($direct, $request?->user());
+            return [
+                ['label' => 'Direct Leads', 'count' => (clone $direct)->count(), 'hint' => 'Management-provided leads', 'tone' => 'amber'],
+                ['label' => 'Unassigned', 'count' => (clone $direct)->whereNull('assigned_to')->count(), 'hint' => 'Select leads to assign', 'tone' => 'rose'],
+                ['label' => 'Assigned', 'count' => (clone $direct)->whereNotNull('assigned_to')->count(), 'hint' => 'Assigned to employees', 'tone' => 'emerald'],
+            ];
+        }
         if ($viewMode === 'sales_team_leads') {
             $teamLeadQuery = Lead::query()
                 ->whereNotNull('assigned_to')
@@ -2448,7 +2502,7 @@ class LeadController extends Controller
     private function leadPageCopy(string $viewMode): array
     {
         return match ($viewMode) {
-            'direct' => ['Direct Leads', 'Management-provided leads assigned directly to Sales.'],
+            'direct' => ['Direct Leads', 'Add management-provided leads first, then select and assign them to eligible Sales employees.'],
             'mine' => [
                 'My Leads',
                 'View leads you added or imported.',

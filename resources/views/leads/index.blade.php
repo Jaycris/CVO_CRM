@@ -6,6 +6,7 @@
     <div class="space-y-6">
         @php
             $currentViewMode = $viewMode ?? 'all';
+            $isDirectPage = $currentViewMode === 'direct';
             $roleName = auth()->user()->role?->name;
             $departmentName = auth()->user()->department;
             $isAdmin = $roleName === 'Admin';
@@ -15,7 +16,7 @@
             $canCreateLead = $isAdmin || auth()->user()->hasPermission('create_leads') || $canSelfMineLead;
             $canEditLead = ! $isAssignedAgentReadOnly && ($isAdmin || auth()->user()->hasPermission('edit_leads'));
             $canDeleteLead = ! $isAssignedAgentReadOnly && ($isAdmin || auth()->user()->hasPermission('delete_leads'));
-            $canAssignLead = ! $isAssignedAgentReadOnly && ($isAdmin || auth()->user()->hasPermission('assign_leads'));
+            $canAssignLead = ! $isAssignedAgentReadOnly && ($isAdmin || auth()->user()->hasPermission('assign_leads') || ($isDirectPage && auth()->user()->canManageDirectLeads()));
             $canReassignTeamLeads = $isAdmin || auth()->user()->hasPermission('reassign_team_leads');
             $canUnassignTeamLeads = $isAdmin || auth()->user()->hasPermission('unassign_team_leads');
             $canArchiveLead = ! $isAssignedAgentReadOnly && ($isAdmin || auth()->user()->hasPermission('archive_leads'));
@@ -39,7 +40,7 @@
             $isSalesPage = str_starts_with($currentViewMode, 'sales_');
             $isTeamLeadsPage = $currentViewMode === 'sales_team_leads';
             $canOpenAssignModal = $canAssignLead || ($isTeamLeadsPage && $canReassignTeamLeads);
-            $canOpenUnassignAction = $canAssignLead || ($isTeamLeadsPage && $canUnassignTeamLeads);
+            $canOpenUnassignAction = (! $isDirectPage && $canAssignLead) || ($isDirectPage && ($isAdmin || auth()->user()->hasPermission('assign_leads'))) || ($isTeamLeadsPage && $canUnassignTeamLeads);
         @endphp
 
         <div class="flex flex-wrap items-center justify-between gap-4">
@@ -74,6 +75,11 @@
             @endif
         </div>
 
+        @if ($isDirectPage && $errors->any())
+            <div class="rounded-xl bg-rose-50 px-4 py-3 dark:bg-rose-400/10">
+                <x-input-error :messages="$errors->all()" />
+            </div>
+        @endif
         @if (session('success'))
             <div class="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm font-medium text-emerald-700 dark:border-emerald-400/30 dark:bg-emerald-400/10 dark:text-emerald-200">
                 {{ session('success') }}
@@ -654,7 +660,7 @@
                         </button>
                     </div>
 
-                    <form method="POST" action="{{ route('leads.assign') }}" class="mt-6 space-y-5">
+                    <form method="POST" action="{{ route($isDirectPage ? 'leads.direct.assign' : 'leads.assign') }}" class="mt-6 space-y-5">
                         @csrf
                         <input type="hidden" name="return_to" value="{{ request()->fullUrl() }}">
 

@@ -53,7 +53,7 @@ class DirectLeadTest extends TestCase
     {
         foreach (['Admin', 'CEO', 'COO'] as $index => $role) {
             $manager = $role === 'Admin' ? $this->manager : $this->user($role, $this->brand);
-            $this->actingAs($manager)->get(route('leads.direct.create'))->assertOk()->assertSee('Save &amp; Assign', false);
+            $this->actingAs($manager)->get(route('leads.direct.create'))->assertOk()->assertSee('Save Lead');
             $this->post(route('leads.direct.store'), $this->payload(['book_title' => 'Direct book '.$index,
                 'author_name' => 'Author '.$index, 'phone_numbers' => '555000000'.$index, 'email' => 'lead'.$index.'@example.com']))
                 ->assertSessionHasNoErrors()->assertRedirect(route('leads.direct'));
@@ -156,5 +156,101 @@ class DirectLeadTest extends TestCase
         $this->assertNull($activity->lead_miner_id);
         $this->assertEquals($this->agent->id, $activity->agent_id);
         $this->assertEquals(1000, $activity->amount);
+    }
+
+    public function test_managers_can_build_an_unassigned_pool_and_save_another_without_mining_credit_or_notifications(): void
+    {
+        foreach (['Admin', 'CEO', 'COO'] as $index => $role) {
+            $manager = $role === 'Admin' ? $this->manager : $this->user($role, $this->brand);
+            $response = $this->actingAs($manager)->post(route('leads.direct.store'), $this->payload([
+                'assigned_to' => null, 'add_another' => true, 'author_name' => 'Pool author '.$index,
+                'book_title' => 'Pool book '.$index, 'phone_numbers' => '555888000'.$index, 'email' => 'pool'.$index.'@example.com',
+            ]))->assertSessionHasNoErrors()->assertRedirect(route('leads.direct.create'));
+            $lead = Lead::latest('id')->firstOrFail();
+            $this->assertNull($lead->assigned_to);
+            $this->assertNull($lead->assigned_date);
+            $this->assertSame('management', $lead->lead_source);
+            $this->assertEquals(0, $manager->minedLeads()->count());
+        }
+        $this->assertDatabaseCount('lead_assignment_histories', 0);
+        Notification::assertNothingSent();
+        $this->actingAs($this->manager)->get(route('leads.index'))->assertOk()->assertDontSee('Pool book');
+        $page = $this->get(route('leads.direct'))->assertOk()->assertSee('Pool book 0');
+        $this->assertEquals(3, $page->viewData('summaryCards')[1]['count']);
+        $this->actingAs($this->agent)->get(route('leads.new'))->assertOk()->assertDontSee('Pool book');
+    }
+
+    private function unassigned(array $extra = []): Lead
+    {
+        return Lead::create($extra + ['brand_id' => $this->brand->id, 'created_by' => $this->manager->id,
+            'lead_source' => 'management', 'book_title' => 'Unassigned Direct Book', 'author_name' => 'Pool author',
+            'phone_numbers' => ['5554444444']]);
+    }
+
+    public function test_ceo_can_bulk_assign_unverified_direct_leads_with_audit_history_and_agent_visibility(): void
+    {
+        $first = $this->unassigned(['book_title' => 'First Direct Book']);
+        $second = $this->unassigned(['book_title' => 'Second Direct Book']);
+        $ceo = $this->user('CEO', $this->brand);
+        $data = ['lead_ids' => [$first->id, $second->id], 'assigned_to' => $this->agent->id];
+        $this->actingAs($ceo)->get(route('leads.direct'))->assertOk()->assertSee(route('leads.direct.assign'), false);
+        $this->post(route('leads.direct.assign'), $data)->assertSessionHasNoErrors()->assertRedirect(route('leads.direct'));
+        foreach ([$first, $second] as $lead) {
+            $this->assertEquals($this->agent->id, $lead->fresh()->assigned_to);
+            $this->assertNull($lead->fresh()->verified_at);
+            $this->assertSame('management', $lead->fresh()->lead_source);
+            $this->assertDatabaseHas('lead_assignment_histories', ['lead_id' => $lead->id, 'agent_id' => $this->agent->id, 'assigned_by' => $ceo->id]);
+        }
+        $this->post(route('leads.direct.assign'), $data)->assertSessionHasErrors('lead_ids');
+        $this->assertDatabaseCount('lead_assignment_histories', 2);
+        Notification::assertSentToTimes($this->agent, \App\Notifications\LeadAssignedNotification::class, 1);
+        $this->actingAs($this->agent)->get(route('leads.new'))->assertOk()->assertSee('First Direct Book')->assertSee('Second Direct Book');
+    }
+
+    public function test_bulk_assignment_rejects_mined_or_inactive_leads_without_partially_assigning_the_batch(): void
+    {
+        $direct = $this->unassigned();
+        $mined = $this->unassigned(['lead_source' => 'mined']);
+        $this->post(route('leads.direct.assign'), ['lead_ids' => [$direct->id, $mined->id], 'assigned_to' => $this->agent->id])
+            ->assertSessionHasErrors('lead_ids');
+        $mined->update(['lead_source' => 'management', 'archived_at' => now()]);
+        $this->post(route('leads.direct.assign'), ['lead_ids' => [$direct->id, $mined->id], 'assigned_to' => $this->agent->id])
+            ->assertSessionHasErrors('lead_ids');
+        $this->assertNull($direct->fresh()->assigned_to);
+        $this->assertNull($mined->fresh()->assigned_to);
+        $this->assertDatabaseCount('lead_assignment_histories', 0);
+    }
+
+    public function test_bulk_assignment_requires_management_and_brand_eligibility_for_every_selected_lead(): void
+    {
+        $direct = $this->unassigned();
+        $other = $this->unassigned(['brand_id' => $this->other->id]);
+        $data = ['lead_ids' => [$direct->id, $other->id], 'assigned_to' => $this->agent->id];
+        $this->actingAs($this->agent)->post(route('leads.direct.assign'), $data)->assertForbidden();
+        $this->actingAs($this->manager)->post(route('leads.direct.assign'), $data)->assertSessionHasErrors('assigned_to');
+        $this->agent->update(['multiple_brands_enabled' => true]);
+        $this->agent->accessibleBrands()->sync([$this->brand->id, $this->other->id]);
+        $ceo = $this->user('CEO', $this->brand);
+        $this->actingAs($ceo)->post(route('leads.direct.assign'), $data)->assertForbidden();
+        $this->assertNull($direct->fresh()->assigned_to);
+        $this->assertDatabaseCount('lead_assignment_histories', 0);
+        $this->actingAs($this->manager)->post(route('leads.direct.assign'), $data)->assertSessionHasNoErrors();
+        $this->assertEquals($this->agent->id, $other->fresh()->assigned_to);
+        $this->assertEquals($this->other->id, $other->fresh()->brand_id);
+    }
+
+    public function test_bulk_assignment_rejects_ineligible_or_suspended_employees_and_duplicate_ids(): void
+    {
+        $direct = $this->unassigned();
+        $data = ['lead_ids' => [$direct->id], 'assigned_to' => $this->agent->id];
+        $this->agent->update(['is_commission_eligible' => false]);
+        $this->post(route('leads.direct.assign'), $data)->assertSessionHasErrors('assigned_to');
+        $this->agent->update(['is_commission_eligible' => true, 'suspended_at' => now()]);
+        $this->post(route('leads.direct.assign'), $data)->assertSessionHasErrors('assigned_to');
+        $this->post(route('leads.direct.assign'), array_replace($data, ['lead_ids' => [$direct->id, $direct->id]]))
+            ->assertSessionHasErrors('lead_ids.0');
+        $this->assertNull($direct->fresh()->assigned_to);
+        $this->assertDatabaseCount('lead_assignment_histories', 0);
+        Notification::assertNothingSent();
     }
 }
