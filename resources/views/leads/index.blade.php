@@ -213,7 +213,14 @@
              }">
             <div class="border-b border-slate-200 px-6 py-4 dark:border-zinc-800">
                 <div class="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
-                    <h2 class="font-semibold text-slate-900 dark:text-zinc-100">{{ $pageTitle ?? 'Lead Generation' }} Directory</h2>
+                    <div>
+                        <h2 class="font-semibold text-slate-900 dark:text-zinc-100">{{ $pageTitle ?? 'Lead Generation' }} Directory</h2>
+                        @if ($showSelectionControls)
+                            <p role="status" aria-live="polite" aria-atomic="true" class="mt-1 text-sm font-semibold text-amber-700 dark:text-amber-300">
+                                <span x-text="selectedLeadIds.length">0</span> selected
+                            </p>
+                        @endif
+                    </div>
 
                     <div class="flex flex-col gap-3 sm:flex-row sm:items-center">
                         <div class="flex items-center gap-2">
