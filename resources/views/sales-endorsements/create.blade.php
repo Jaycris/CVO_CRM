@@ -36,7 +36,8 @@
                     leadOptions: @js($leadOptions),
                     serviceName: @js(old('services', '')),
                     serviceId: @js(old('service_id', '')),
-                    markupAmount: @js(old('markup_amount', '0')),
+                    contractAmount: @js(old('amount', '')),
+                    markupLimitExempt: @js((bool) auth()->user()->is_markup_limit_exempt),
                     defaultBrandId: @js(old('brand_id', $brandOptions->contains('id', $endorsementBrandId) ? $endorsementBrandId : $brandOptions->first()?->id)),
                     serviceOptions: @js($serviceOptions),
                     duplicateInstallmentContracts: @js($duplicateInstallmentContracts),
@@ -55,7 +56,7 @@
                         this.formElement = this.$el;
                         this.$watch('leadId', () => {
                             if (!this.selectedService) {
-                                this.serviceId = ''; this.serviceName = ''; this.markupAmount = '0';
+                                this.serviceId = ''; this.serviceName = ''; this.contractAmount = '';
                             }
                         });
                     },
@@ -69,18 +70,19 @@
                     get servicePriceDisplay() {
                         return this.selectedService ? this.formatMoney(this.selectedService.price) : '';
                     },
-                    get markupValidationError() {
-                        if (!this.selectedService || this.markupAmount === '') return '';
-                        const markup = Number(this.markupAmount);
-                        if (markup < 0) return 'Markup cannot be negative.';
-                        return markup > Number(this.selectedService.price)
-                            ? 'Markup cannot exceed the service price of $' + this.servicePriceDisplay + '.' : '';
-                    },
-                    get totalContractAmountDisplay() {
-                        if (!this.selectedService) return '';
+                    get markupAmount() {
+                        if (!this.selectedService || this.contractAmount === '') return '';
+                        const total = Math.round(this.moneyValue(this.contractAmount) * 100);
                         const base = Math.round(Number(this.selectedService.price) * 100);
-                        const markup = Number(this.markupAmount);
-                        return Number.isFinite(markup) ? this.formatMoney(((base + Math.round(markup * 100)) / 100).toFixed(2)) : '';
+                        return total >= base ? ((total - base) / 100).toFixed(2) : '';
+                    },
+                    get contractValidationError() {
+                        if (!this.selectedService || this.contractAmount === '') return '';
+                        const base = Math.round(Number(this.selectedService.price) * 100);
+                        const total = Math.round(this.moneyValue(this.contractAmount) * 100);
+                        if (total < base) return 'Total contract amount cannot be below the service price of $' + this.servicePriceDisplay + '.';
+                        return !this.markupLimitExempt && total > base * 2
+                            ? 'Total contract amount cannot exceed $' + this.formatMoney((base * 2 / 100).toFixed(2)) + '. Maximum markup is the service price of $' + this.servicePriceDisplay + '.' : '';
                     },
                     parseMoney(value) {
                         const raw = String(value ?? '').replace(/,/g, '').replace(/[^\d.]/g, '');
@@ -211,7 +213,7 @@
                     selectService(service) {
                         this.serviceName = service.name;
                         this.serviceId = service.id;
-                        this.markupAmount = '0';
+                        this.contractAmount = '';
                         this.serviceDropdownOpen = false;
                     },
                     selectFrankieAgent(agent) {
@@ -228,7 +230,7 @@
                 <div>
                     <label for="endorsement_brand" class="mb-2 block text-sm font-medium">Sales Brand</label>
                     <select id="endorsement_brand" x-model="defaultBrandId"
-                            x-on:change="leadId = ''; authorName = ''; serviceId = ''; serviceName = ''; markupAmount = '0';"
+                            x-on:change="leadId = ''; authorName = ''; serviceId = ''; serviceName = ''; contractAmount = '';"
                             class="w-full rounded-xl border-slate-300 px-4 py-3 dark:border-zinc-700 dark:bg-zinc-950">
                         @foreach ($brandOptions as $option)
                             <option value="{{ $option->id }}">{{ $option->imprint_name }}</option>
@@ -477,15 +479,11 @@
                                class="w-full rounded-xl border-slate-300 bg-slate-50 px-4 py-3 text-sm shadow-sm dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100">
                     </div>
                     <div>
-                        <label for="markup_amount" class="mb-2 block text-sm font-medium text-slate-700 dark:text-zinc-300">Markup (USD) <span class="text-rose-600">*</span></label>
-                        <input id="markup_amount" name="markup_amount" type="number" min="0" step="0.01" required
-                               x-model="markupAmount" x-bind:max="selectedService?.price ?? 0" x-bind:disabled="!selectedService"
-                               x-bind:aria-invalid="markupValidationError ? 'true' : 'false'" aria-describedby="markup-limit markup-live-error"
-                               class="w-full rounded-xl border-slate-300 px-4 py-3 text-sm shadow-sm focus:border-amber-500 focus:ring-amber-500 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100">
-                        <p id="markup-limit" class="mt-2 text-xs text-slate-500 dark:text-zinc-400" x-text="selectedService ? 'Maximum markup: $' + servicePriceDisplay : 'Select a service to enter markup.'"></p>
-                        <p id="markup-live-error" x-cloak x-show="markupValidationError" x-text="markupValidationError"
-                           aria-live="polite" class="mt-2 text-sm text-rose-600 dark:text-rose-400"></p>
-                        <x-input-error :messages="$errors->get('markup_amount')" class="mt-2" />
+                        <label for="markup_amount" class="mb-2 block text-sm font-medium text-slate-700 dark:text-zinc-300">Markup (USD)</label>
+                        <input id="markup_amount" type="text" readonly x-bind:value="formatMoney(markupAmount)"
+                               class="w-full rounded-xl border-slate-300 bg-slate-50 px-4 py-3 text-sm shadow-sm dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100">
+                        <p class="mt-2 text-xs text-slate-500 dark:text-zinc-400">Automatically calculated: total contract amount minus service price.</p>
+                        <p id="markup-limit" class="mt-2 text-xs text-slate-500 dark:text-zinc-400" x-text="markupLimitExempt ? 'Markup limit exemption enabled for your account.' : (selectedService ? 'Maximum markup: $' + servicePriceDisplay : 'Select a service to see the markup limit.')"></p>
                     </div>
                 </div>
                 <div class="grid grid-cols-1 gap-5 md:grid-cols-2">
@@ -493,9 +491,12 @@
                         <label for="amount" class="mb-2 block text-sm font-medium text-slate-700 dark:text-zinc-300">
                             Total Contract Amount <span class="text-rose-600">*</span>
                         </label>
-                        <input type="hidden" name="amount" x-bind:value="hiddenMoneyValue(totalContractAmountDisplay)">
-                        <input id="amount" type="text" x-bind:value="totalContractAmountDisplay" readonly
+                        <input type="hidden" name="amount" x-bind:value="hiddenMoneyValue(contractAmount)">
+                        <input id="amount" type="text" inputmode="decimal" required x-model="contractAmount"
+                               x-on:input="contractAmount = formatMoney($event.target.value)" x-on:blur="contractAmount = formatMoney(hiddenMoneyValue(contractAmount))"
+                               x-bind:disabled="!selectedService" x-bind:aria-invalid="contractValidationError ? 'true' : 'false'" aria-describedby="markup-limit contract-live-error"
                                class="w-full rounded-xl border-slate-300 px-4 py-3 text-sm shadow-sm focus:border-amber-500 focus:ring-amber-500 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100">
+                        <p id="contract-live-error" x-cloak x-show="contractValidationError" x-text="contractValidationError" aria-live="polite" class="mt-2 text-sm text-rose-600 dark:text-rose-400"></p>
                         <x-input-error :messages="$errors->get('amount')" class="mt-2" />
                     </div>
 

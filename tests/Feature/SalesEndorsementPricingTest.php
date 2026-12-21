@@ -49,7 +49,7 @@ class SalesEndorsementPricingTest extends TestCase
             'author_name' => 'Pricing Author', 'contact_number' => '5550100', 'email' => 'author@example.test',
             'street_name' => 'Street', 'city_state' => 'City', 'zip_code' => '1000',
             'book_title' => 'Pricing Book', 'isbn' => '123', 'payment' => 'Installment Payment',
-            'amount' => 1, 'service_price_snapshot' => 1,
+            'amount' => 2999, 'service_price_snapshot' => 1,
         ], $overrides);
     }
 
@@ -60,10 +60,10 @@ class SalesEndorsementPricingTest extends TestCase
         return SalesEndorsement::latest('id')->firstOrFail();
     }
 
-    public function test_zero_partial_and_maximum_markup_use_server_price_and_automatic_totals(): void
+    public function test_entered_total_derives_zero_partial_and_maximum_markup_from_server_price(): void
     {
         foreach (['0' => '2999.00', '2998.99' => '5997.99', '2999.00' => '5998.00'] as $markup => $total) {
-            $record = $this->submit(['markup_amount' => (string) $markup]);
+            $record = $this->submit(['amount' => $total, 'markup_amount' => '999999']);
             $this->assertSame('2999.00', $record->service_price_snapshot);
             $this->assertSame($this->service->name, $record->services);
             $this->assertSame($total, $record->amount);
@@ -73,10 +73,10 @@ class SalesEndorsementPricingTest extends TestCase
         $this->get(route('sales.endorsements.index'))->assertOk()->assertSee('Markup: $2,999.00')->assertSee('Service: $2,999.00');
     }
 
-    public function test_excess_negative_missing_and_fractional_cent_markup_are_rejected(): void
+    public function test_excess_below_price_negative_missing_and_fractional_cent_totals_are_rejected(): void
     {
-        foreach (['2999.01', '-1', '1.001', 'text', null] as $markup) {
-            $this->post(route('sales.endorsements.store'), $this->payload(['markup_amount' => $markup]))->assertSessionHasErrors('markup_amount');
+        foreach (['5998.01', '2998.99', '-1', '2999.001', 'text', null, '10000000000'] as $amount) {
+            $this->post(route('sales.endorsements.store'), $this->payload(['amount' => $amount]))->assertSessionHasErrors('amount');
         }
         $this->assertDatabaseCount('sales_endorsements', 0);
     }
@@ -102,8 +102,8 @@ class SalesEndorsementPricingTest extends TestCase
     public function test_current_service_price_is_checked_again_when_form_is_submitted(): void
     {
         $this->service->update(['price' => 100]);
-        $this->post(route('sales.endorsements.store'), $this->payload(['markup_amount' => 2999]))->assertSessionHasErrors('markup_amount');
-        $record = $this->submit(['markup_amount' => '99.99']);
+        $this->post(route('sales.endorsements.store'), $this->payload(['amount' => 2999]))->assertSessionHasErrors('amount');
+        $record = $this->submit(['amount' => '199.99']);
         $this->assertSame('199.99', $record->amount);
         $this->assertSame('100.00', $record->service_price_snapshot);
     }
@@ -116,7 +116,7 @@ class SalesEndorsementPricingTest extends TestCase
             'service_price_snapshot' => null, 'markup_amount' => null,
         ]));
         $before = $legacy->fresh()->getAttributes();
-        $this->submit(['markup_amount' => 2999]);
+        $this->submit(['amount' => 5998]);
         $this->get(route('sales.endorsements.index'))->assertOk()->assertSee('$20,000.00');
         $this->assertSame($before, $legacy->fresh()->getAttributes());
     }
@@ -135,7 +135,7 @@ class SalesEndorsementPricingTest extends TestCase
     public function test_installments_use_saved_price_after_catalog_changes_and_do_not_share_other_contract_bases(): void
     {
         $this->service->update(['price' => 1000]);
-        $first = $this->submit(['markup_amount' => 500]);
+        $first = $this->submit(['amount' => 1500]);
         $this->activity($first, '2026-10-01', 500);
         $nextPayment = $this->activity($first, '2026-11-01', 1000);
         $this->service->update(['price' => 9000]);
@@ -144,7 +144,7 @@ class SalesEndorsementPricingTest extends TestCase
         $this->assertEquals(500, $rows->first()['markup_amount']);
         $this->assertSame('1500.00', $first->fresh()->amount);
 
-        $second = $this->submit(['markup_amount' => 0]);
+        $second = $this->submit(['amount' => 9000]);
         $secondPayment = $this->activity($second, '2026-11-01', 9000);
         $rows = SalesMtdCalculator::statementRows(collect([$nextPayment->fresh(), $secondPayment->fresh()]));
         $this->assertEquals(9500, $rows->sum('service_amount'));
@@ -159,9 +159,48 @@ class SalesEndorsementPricingTest extends TestCase
             'author_name' => 'Assigned Author', 'book_title' => 'Assigned Book', 'phone_numbers' => ['5550100']]);
         $this->get(route('sales.endorsements.create'))->assertOk()
             ->assertViewHas('serviceOptions', fn ($options) => collect($options)->contains(fn ($option) => $option['id'] === $service->id && $option['price'] === '123.00'))
-            ->assertSee('Maximum markup: $')->assertSee('name="markup_amount"', false);
-        $record = $this->submit(['lead_id' => $lead->id, 'service_id' => $service->id, 'markup_amount' => 123]);
+            ->assertSee('Maximum markup: $')->assertSee('name="amount"', false)->assertDontSee('name="markup_amount"', false);
+        $record = $this->submit(['lead_id' => $lead->id, 'service_id' => $service->id, 'amount' => 246]);
         $this->assertSame('246.00', $record->amount);
+        $this->assertSame('123.00', $record->markup_amount);
         $this->assertEquals($other->id, $record->brand_id);
+    }
+
+    public function test_only_saved_employee_exemption_allows_totals_above_twice_the_service_price(): void
+    {
+        $this->assertFalse($this->agent->fresh()->is_markup_limit_exempt);
+        $this->post(route('sales.endorsements.store'), $this->payload(['amount' => 10000, 'markup_amount' => 0,
+            'is_markup_limit_exempt' => true, 'service_price_snapshot' => 0]))->assertSessionHasErrors('amount');
+        $this->agent->update(['is_markup_limit_exempt' => true]);
+        $record = $this->submit(['amount' => 10000, 'markup_amount' => 0]);
+        $this->assertSame('10000.00', $record->amount);
+        $this->assertSame('7001.00', $record->markup_amount);
+        $this->assertSame('2999.00', $record->service_price_snapshot);
+        $this->agent->update(['is_markup_limit_exempt' => false]);
+        $this->assertSame('10000.00', $record->fresh()->amount);
+        $this->post(route('sales.endorsements.store'), $this->payload(['amount' => 10000]))->assertSessionHasErrors('amount');
+        $this->assertDatabaseCount('sales_endorsements', 1);
+    }
+
+    public function test_exemption_does_not_allow_discounted_totals_invalid_services_or_values_outside_storage_limits(): void
+    {
+        $this->agent->update(['is_markup_limit_exempt' => true]);
+        foreach ([2998.99, -1, '10000000000', '2999.001'] as $amount) {
+            $this->post(route('sales.endorsements.store'), $this->payload(['amount' => $amount]))->assertSessionHasErrors('amount');
+        }
+        $this->service->update(['is_active' => false]);
+        $this->post(route('sales.endorsements.store'), $this->payload(['amount' => 10000]))->assertSessionHasErrors('service_id');
+        $this->assertDatabaseCount('sales_endorsements', 0);
+    }
+
+    public function test_zero_priced_services_and_cent_boundaries_use_the_same_server_rules(): void
+    {
+        $this->service->update(['price' => '0.01']);
+        $record = $this->submit(['amount' => '0.02']);
+        $this->assertSame('0.01', $record->markup_amount);
+        $this->post(route('sales.endorsements.store'), $this->payload(['amount' => '0.03']))->assertSessionHasErrors('amount');
+        $this->service->update(['price' => 0]);
+        $this->assertSame('0.00', $this->submit(['amount' => 0])->markup_amount);
+        $this->post(route('sales.endorsements.store'), $this->payload(['amount' => '0.01']))->assertSessionHasErrors('amount');
     }
 }

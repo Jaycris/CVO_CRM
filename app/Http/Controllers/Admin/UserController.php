@@ -96,6 +96,7 @@ class UserController extends Controller
             'reports_to_hris_employee_id' => ['nullable', 'string', 'max:50'],
             'enable_end_of_shift_report' => ['nullable', 'boolean'],
             'is_commission_eligible' => ['nullable', 'boolean'],
+            'is_markup_limit_exempt' => ['nullable', 'boolean'],
         ], [
             'role_id.exists' => 'Please choose a role that belongs to the selected department.',
         ]);
@@ -118,6 +119,7 @@ class UserController extends Controller
                 'reports_to_hris_employee_id' => $validated['reports_to_hris_employee_id'] ?? null,
                 'enable_end_of_shift_report' => $request->boolean('enable_end_of_shift_report'),
                 'is_commission_eligible' => $request->boolean('is_commission_eligible'),
+                'is_markup_limit_exempt' => $request->boolean('is_markup_limit_exempt'),
 
                 // Temporary random password
                 'password'      => Hash::make(Str::random(32)),
@@ -192,6 +194,7 @@ class UserController extends Controller
             'reports_to_hris_employee_id' => ['nullable', 'string', 'max:50'],
             'enable_end_of_shift_report' => ['nullable', 'boolean'],
             'is_commission_eligible' => ['nullable', 'boolean'],
+            'is_markup_limit_exempt' => ['nullable', 'boolean'],
             'final_permissions' => ['nullable', 'array'],
             'final_permissions.*' => ['string'],
         ]);
@@ -205,6 +208,8 @@ class UserController extends Controller
                 ...collect($validated)->except(['final_permissions', 'is_commission_eligible', 'enable_end_of_shift_report', 'multiple_brands_enabled', 'allowed_brand_ids', 'brand_emails'])->all(),
                 'enable_end_of_shift_report' => $request->boolean('enable_end_of_shift_report'),
                 'is_commission_eligible' => $request->boolean('is_commission_eligible'),
+                'is_markup_limit_exempt' => $request->has('is_markup_limit_exempt')
+                    ? $request->boolean('is_markup_limit_exempt') : (bool) $user->is_markup_limit_exempt,
             ]);
             $this->syncUserPermissionOverrides($user, $request);
             $this->syncBrandAccess($user, $request, $validated);

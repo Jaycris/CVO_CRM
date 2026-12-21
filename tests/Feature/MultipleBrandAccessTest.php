@@ -140,9 +140,35 @@ class MultipleBrandAccessTest extends TestCase
 
     private function salePayload(Service $service): array
     {
-        return ['brand_id' => $service->brand_id, 'service_id' => $service->id, 'markup_amount' => 100,
+        return ['brand_id' => $service->brand_id, 'service_id' => $service->id, 'amount' => (float) $service->price + 100,
             'author_name' => 'Shared Author', 'contact_number' => '5550100', 'street_name' => 'Street',
             'city_state' => 'City', 'zip_code' => '1000', 'book_title' => 'Shared Book', 'isbn' => '123', 'payment' => 'Full Payment'];
+    }
+
+    public function test_markup_limit_exemption_is_admin_controlled_and_survives_unrelated_profile_updates(): void
+    {
+        $this->actingAs($this->admin)->get(route('admin.users.edit', $this->agent))->assertOk()->assertSee('Exempt from Markup Limit');
+        $this->get(route('admin.users.create'))->assertOk()->assertSee('Exempt from Markup Limit');
+        $this->put(route('admin.users.update', $this->agent), $this->userPayload(['is_markup_limit_exempt' => 1]))->assertSessionHasNoErrors();
+        $this->assertTrue($this->agent->fresh()->is_markup_limit_exempt);
+        $this->put(route('admin.users.update', $this->agent), $this->userPayload())->assertSessionHasNoErrors();
+        $this->assertTrue($this->agent->fresh()->is_markup_limit_exempt);
+        $this->put(route('admin.users.update', $this->agent), $this->userPayload(['is_markup_limit_exempt' => 0]))->assertSessionHasNoErrors();
+        $this->assertFalse($this->agent->fresh()->is_markup_limit_exempt);
+        $this->put(route('admin.users.update', $this->agent), $this->userPayload(['is_markup_limit_exempt' => 'invalid']))->assertSessionHasErrors('is_markup_limit_exempt');
+        $this->actingAs($this->agent)->put(route('admin.users.update', $this->agent), $this->userPayload(['is_markup_limit_exempt' => 1]))->assertForbidden();
+        $this->patch(route('profile.update'), ['first_name' => $this->agent->first_name, 'last_name' => $this->agent->last_name,
+            'email' => $this->agent->email, 'is_markup_limit_exempt' => 1])->assertSessionHasNoErrors();
+        $this->assertFalse($this->agent->fresh()->is_markup_limit_exempt);
+    }
+
+    public function test_admin_can_enable_the_markup_exemption_when_creating_an_employee(): void
+    {
+        $this->actingAs($this->admin)->post(route('admin.users.store'), $this->userPayload([
+            'first_name' => 'Exempt', 'last_name' => 'New Employee', 'email' => 'exempt-new@example.test',
+            'phone_number' => '5554569876', 'is_markup_limit_exempt' => 1,
+        ]))->assertSessionHasNoErrors();
+        $this->assertTrue(User::where('email', 'exempt-new@example.test')->firstOrFail()->is_markup_limit_exempt);
     }
 
     public function test_endorsement_brand_and_services_are_checked_on_server(): void

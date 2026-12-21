@@ -156,7 +156,7 @@ class SalesEndorsementController extends Controller
             'book_title' => ['required', 'string', 'max:255'],
             'isbn' => ['required', 'string', 'max:255'],
             'service_id' => ['required', 'integer'],
-            'markup_amount' => ['required', 'numeric', 'decimal:0,2', 'min:0', 'max:9999999999.99'],
+            'amount' => ['required', 'numeric', 'decimal:0,2', 'min:0', 'max:9999999999.99'],
             'payment' => ['required', Rule::in($this->acceptedPaymentOptions())],
             'remarks' => ['nullable', 'string', 'max:2000'],
         ]);
@@ -199,14 +199,18 @@ class SalesEndorsementController extends Controller
         }
 
         $serviceCents = (int) round((float) $service->price * 100);
-        $markupCents = (int) round((float) $validated['markup_amount'] * 100);
-        if ($markupCents > $serviceCents) {
+        $totalCents = (int) round((float) $validated['amount'] * 100);
+        if ($totalCents < $serviceCents) {
             throw ValidationException::withMessages([
-                'markup_amount' => 'Markup cannot exceed the service price of $'.number_format($serviceCents / 100, 2).'.',
+                'amount' => 'Total contract amount cannot be below the service price of $'.number_format($serviceCents / 100, 2).'.',
             ]);
         }
-        if ($serviceCents + $markupCents > 999999999999) {
-            throw ValidationException::withMessages(['markup_amount' => 'The total contract amount exceeds the supported limit.']);
+        $markupCents = $totalCents - $serviceCents;
+        if (! $request->user()->is_markup_limit_exempt && $markupCents > $serviceCents) {
+            throw ValidationException::withMessages([
+                'amount' => 'Total contract amount cannot exceed $'.number_format($serviceCents * 2 / 100, 2)
+                    .'. Maximum markup is the service price of $'.number_format($serviceCents / 100, 2).'.',
+            ]);
         }
         $validated['services'] = $service->name;
         $validated['service_price_snapshot'] = number_format($serviceCents / 100, 2, '.', '');

@@ -180,6 +180,18 @@
                     </span>
                 </label>
 
+                <label class="flex items-start gap-3 rounded-2xl border border-slate-200 bg-slate-50 p-4">
+                    <input type="hidden" name="is_markup_limit_exempt" value="0">
+                    <input type="checkbox" name="is_markup_limit_exempt" value="1"
+                           @checked(old('is_markup_limit_exempt', $user->is_markup_limit_exempt))
+                           class="mt-1 rounded border-slate-300 text-emerald-700 focus:ring-emerald-600">
+                    <span>
+                        <span class="block text-sm font-semibold text-slate-900">Exempt from Markup Limit</span>
+                        <span class="block text-xs leading-5 text-slate-500">Allow markup above the service price on new endorsements. Markup is still calculated from the total contract amount.</span>
+                    </span>
+                </label>
+                <x-input-error :messages="$errors->get('is_markup_limit_exempt')" class="mt-2" />
+
                 <div>
                     <label for="email" class="mb-2 block text-sm font-medium text-slate-700">Login Email Address <span class="text-rose-600">*</span></label>
                     <input id="email"
