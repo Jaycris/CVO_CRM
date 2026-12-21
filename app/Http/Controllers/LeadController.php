@@ -47,7 +47,7 @@ class LeadController extends Controller
             ->tap(fn ($query) => BrandScope::apply($query, $request->user(), 'id'))
             ->orderBy('imprint_name')->get();
         $assignees = User::with(['role', 'brand', 'accessibleBrands'])
-            ->where('department', 'Sales')->where('is_commission_eligible', true)->whereNull('suspended_at')
+            ->where('is_commission_eligible', true)->whereNull('suspended_at')
             ->orderBy('first_name')->orderBy('last_name')->get()
             ->filter(fn ($user) => $brands->contains(fn ($brand) => BrandScope::canAccessBrand($user, $brand->id)));
 
@@ -68,9 +68,9 @@ class LeadController extends Controller
         $lead = DB::transaction(function () use ($request, $validated, $leadData) {
             $agent = isset($validated['assigned_to'])
                 ? User::with(['role', 'brand', 'accessibleBrands'])->whereKey($validated['assigned_to'])->lockForUpdate()->first() : null;
-            if (isset($validated['assigned_to']) && (! $agent || $agent->department !== 'Sales' || ! $this->userCanReceiveLeadAssignment($agent)
+            if (isset($validated['assigned_to']) && (! $agent || ! $this->userCanReceiveLeadAssignment($agent)
                 || ! BrandScope::canAccessBrand($agent, $validated['brand_id']))) {
-                throw ValidationException::withMessages(['assigned_to' => 'Select an active, commission-eligible Sales agent for this brand.']);
+                throw ValidationException::withMessages(['assigned_to' => 'Select an active, commission-eligible employee for this brand.']);
             }
             $lead = $this->createLeadWithDuplicateGuard($leadData, $request, [
                 'brand_id' => $validated['brand_id'], 'lead_source' => 'management',
@@ -100,8 +100,8 @@ class LeadController extends Controller
         ]);
         [$agent, $leads] = DB::transaction(function () use ($request, $validated) {
             $agent = User::with(['role', 'brand', 'accessibleBrands'])->whereKey($validated['assigned_to'])->lockForUpdate()->first();
-            if (! $agent || $agent->department !== 'Sales' || ! $this->userCanReceiveLeadAssignment($agent)) {
-                throw ValidationException::withMessages(['assigned_to' => 'Select an active, commission-eligible Sales agent.']);
+            if (! $agent || ! $this->userCanReceiveLeadAssignment($agent)) {
+                throw ValidationException::withMessages(['assigned_to' => 'Select an active, commission-eligible employee.']);
             }
             $leads = Lead::whereIn('id', $validated['lead_ids'])->where('lead_source', 'management')
                 ->whereNull('assigned_to')->whereNull('returned_at')->whereNull('archived_at')->whereNull('disposed_at')
@@ -321,7 +321,6 @@ class LeadController extends Controller
         $salesAssignees = User::with('role')
             ->whereNull('suspended_at')
             ->where('is_commission_eligible', true)
-            ->when($viewMode === 'direct', fn ($query) => $query->where('department', 'Sales'))
             ->when(! BrandScope::canAccessAllBrands($request?->user()), function ($query) use ($request) {
                 BrandScope::applyToUsers($query, BrandScope::allowedBrandIds($request?->user()));
             })
@@ -361,10 +360,34 @@ class LeadController extends Controller
         ]);
     }
 
+    public function directImportForm(Request $request): View
+    {
+        abort_unless($request->user()->canManageDirectLeads(), 403);
+        $brands = Brand::where('is_sales_brand', true)
+            ->tap(fn ($query) => BrandScope::apply($query, $request->user(), 'id'))->orderBy('imprint_name')->get();
+        return view('leads.import', ['returnTo' => route('leads.direct'), 'isDirectLead' => true, 'directBrands' => $brands]);
+    }
+
+    public function directImportTemplate(Request $request)
+    {
+        abort_unless($request->user()->canManageDirectLeads(), 403);
+        return $this->leadImportTemplate('direct-lead-import-template.csv');
+    }
+
+    public function importDirect(Request $request): RedirectResponse
+    {
+        abort_unless($request->user()->canManageDirectLeads(), 403);
+        return $this->importCsv($request, true);
+    }
+
     public function downloadImportTemplate()
     {
         $this->ensureCanCreateLeads(request());
+        return $this->leadImportTemplate();
+    }
 
+    private function leadImportTemplate(string $filename = 'lead-import-template.csv')
+    {
         $headers = [
             'Publisher',
             'Book Title',
@@ -392,7 +415,7 @@ class LeadController extends Controller
             fputcsv($file, $headers);
             fputcsv($file, $example);
             fclose($file);
-        }, 'lead-import-template.csv', [
+        }, $filename, [
             'Content-Type' => 'text/csv',
         ]);
     }
@@ -400,11 +423,21 @@ class LeadController extends Controller
     public function import(Request $request): RedirectResponse
     {
         $this->ensureCanCreateLeads($request);
+        return $this->importCsv($request);
+    }
 
+    private function importCsv(Request $request, bool $direct = false): RedirectResponse
+    {
         $validated = $request->validate([
             'return_to' => ['nullable', 'string', 'max:2048'],
             'lead_csv' => ['required', 'file', 'mimes:csv,txt', 'max:5120'],
+            ...($direct ? ['brand_id' => ['required', 'integer', Rule::exists('brands', 'id')->where('is_sales_brand', true)]] : []),
         ]);
+        if ($direct) {
+            abort_unless(BrandScope::canAccessBrand($request->user(), $validated['brand_id']), 403);
+        }
+        $extra = $direct ? ['lead_source' => 'management', 'brand_id' => $validated['brand_id'],
+            'assigned_to' => null, 'assigned_date' => null] : [];
 
         $file = fopen($request->file('lead_csv')->getRealPath(), 'r');
 
@@ -467,7 +500,7 @@ class LeadController extends Controller
                 }
 
                 try {
-                    $this->createLeadWithDuplicateGuard($leadData, $request, [], false);
+                    $this->createLeadWithDuplicateGuard($leadData, $request, $extra, false);
                 } catch (ValidationException $exception) {
                     $skipped[] = "Row {$rowNumber}: " . collect($exception->errors())->flatten()->first();
                     continue;
@@ -500,7 +533,7 @@ class LeadController extends Controller
             : "{$created} leads imported successfully.";
 
         return redirect()
-            ->to($this->safeReturnUrl($validated['return_to'] ?? null) ?? route('leads.my'))
+            ->to($direct ? route('leads.direct') : ($this->safeReturnUrl($validated['return_to'] ?? null) ?? route('leads.my')))
             ->with(count($skipped) > 0 ? 'warning' : 'success', count($skipped) > 0
                 ? "CSV import incomplete: {$created} of {$total} leads imported. " . count($skipped) . ' rows were skipped. See the reasons below.'
                 : $message)
@@ -1459,7 +1492,7 @@ class LeadController extends Controller
         $map = [];
 
         foreach ($headers as $index => $header) {
-            $normalized = mb_strtolower(trim((string) $header));
+            $normalized = mb_strtolower(trim(preg_replace('/^\xEF\xBB\xBF/', '', (string) $header)));
 
             if (isset($aliases[$normalized])) {
                 $map[$aliases[$normalized]] = $index;
@@ -2502,7 +2535,7 @@ class LeadController extends Controller
     private function leadPageCopy(string $viewMode): array
     {
         return match ($viewMode) {
-            'direct' => ['Direct Leads', 'Add management-provided leads first, then select and assign them to eligible Sales employees.'],
+            'direct' => ['Direct Leads', 'Add management-provided leads first, then select and assign them to commission-eligible employees.'],
             'mine' => [
                 'My Leads',
                 'View leads you added or imported.',

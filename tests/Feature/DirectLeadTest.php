@@ -5,6 +5,7 @@ namespace Tests\Feature;
 use App\Models\{Brand, Lead, LeadAssignmentHistory, Permission, Role, SalesActivity, SalesEndorsement, SalesPayment, User};
 use App\Support\SalesActivitySync;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Notification;
 use Tests\TestCase;
 
@@ -113,9 +114,9 @@ class DirectLeadTest extends TestCase
         $this->assertEquals($this->brand->id, $this->agent->fresh()->brand_id);
     }
 
-    public function test_inactive_ineligible_deleted_or_non_sales_assignees_are_rejected_without_partial_records(): void
+    public function test_inactive_ineligible_or_deleted_assignees_are_rejected_without_partial_records(): void
     {
-        foreach ([['suspended_at' => now()], ['is_commission_eligible' => false], ['department' => 'Production']] as $attributes) {
+        foreach ([['suspended_at' => now()], ['is_commission_eligible' => false]] as $attributes) {
             $original = $this->agent->getAttributes();
             $this->agent->update($attributes);
             $this->post(route('leads.direct.store'), $this->payload())->assertSessionHasErrors('assigned_to');
@@ -252,5 +253,108 @@ class DirectLeadTest extends TestCase
         $this->assertNull($direct->fresh()->assigned_to);
         $this->assertDatabaseCount('lead_assignment_histories', 0);
         Notification::assertNothingSent();
+    }
+
+    private function csv(string $contents): UploadedFile
+    {
+        return UploadedFile::fake()->createWithContent('direct-leads.csv', $contents);
+    }
+
+    public function test_management_can_import_unassigned_leads_with_fixed_source_and_a_downloadable_template(): void
+    {
+        foreach (['Admin', 'CEO', 'COO'] as $index => $role) {
+            $actor = $role === 'Admin' ? $this->manager : $this->user($role, $this->brand);
+            $this->actingAs($actor)->get(route('leads.direct.import'))->assertOk()->assertSee('Brand for this upload');
+            $this->get(route('leads.direct.import.template'))->assertOk()->assertDownload('direct-lead-import-template.csv');
+            $csv = "Book Title,Author Name,Phone Numbers,Email,assigned_to,lead_source,created_by,brand_id\n"
+                ."CSV Book $index,CSV Author $index,555666000$index,csv$index@example.com,{$this->agent->id},mined,{$this->agent->id},{$this->other->id}\n";
+            $this->post(route('leads.direct.import.store'), ['brand_id' => $this->brand->id, 'lead_csv' => $this->csv($csv),
+                'assigned_to' => $this->agent->id, 'lead_source' => 'mined', 'return_to' => route('leads.my')])
+                ->assertSessionHasNoErrors()->assertRedirect(route('leads.direct'))
+                ->assertSessionHas('import_summary', ['total' => 1, 'imported' => 1, 'skipped' => 0]);
+            $lead = Lead::where('book_title', 'CSV Book '.$index)->firstOrFail();
+            $this->assertEquals($this->brand->id, $lead->brand_id);
+            $this->assertEquals($actor->id, $lead->created_by);
+            $this->assertSame('management', $lead->lead_source);
+            $this->assertNull($lead->assigned_to);
+            $this->assertNull($lead->assigned_date);
+            $this->assertEquals(0, $actor->minedLeads()->count());
+        }
+        $this->assertDatabaseCount('lead_assignment_histories', 0);
+        Notification::assertNothingSent();
+        $this->actingAs($this->manager)->get(route('leads.index'))->assertOk()->assertDontSee('CSV Book');
+        $this->get(route('leads.direct'))->assertOk()->assertSee('CSV Book 0')->assertSee('Import CSV');
+        $this->actingAs($this->agent)->get(route('leads.new'))->assertOk()->assertDontSee('CSV Book');
+    }
+
+    public function test_direct_csv_import_rejects_non_management_and_unpermitted_or_non_sales_brands(): void
+    {
+        $csv = "Book Title,Author Name,Phone Numbers\nRestricted Book,Restricted Author,5553333333\n";
+        $this->actingAs($this->agent)->get(route('leads.direct.import'))->assertForbidden();
+        $this->get(route('leads.direct.import.template'))->assertForbidden();
+        $this->post(route('leads.direct.import.store'), ['brand_id' => $this->brand->id, 'lead_csv' => $this->csv($csv)])->assertForbidden();
+        $ceo = $this->user('CEO', $this->brand);
+        $this->actingAs($ceo)->post(route('leads.direct.import.store'), ['brand_id' => $this->other->id, 'lead_csv' => $this->csv($csv)])->assertForbidden();
+        $parent = Brand::create(['imprint_name' => 'Direct Import Parent', 'is_sales_brand' => false]);
+        $this->actingAs($this->manager)->post(route('leads.direct.import.store'), ['brand_id' => $parent->id, 'lead_csv' => $this->csv($csv)])
+            ->assertSessionHasErrors('brand_id');
+        $this->assertDatabaseCount('leads', 0);
+    }
+
+    public function test_direct_csv_import_reports_duplicates_and_invalid_rows_and_imports_only_valid_rows(): void
+    {
+        $this->unassigned(['phone_numbers' => ['5551111111']]);
+        $csv = "Book Title,Author Name,Phone Numbers,Email\n"
+            ."Existing phone,Author A,5551111111,a@example.com\n"
+            ."Valid CSV Book,Author B,5552222222,b@example.com\n"
+            ."Invalid CSV Book,Author C,5553333333,invalid-email\n"
+            ."Repeated phone,Author D,5552222222,d@example.com\n";
+        $this->post(route('leads.direct.import.store'), ['brand_id' => $this->brand->id, 'lead_csv' => $this->csv($csv)])
+            ->assertSessionHasNoErrors()->assertRedirect(route('leads.direct'))
+            ->assertSessionHas('import_summary', ['total' => 4, 'imported' => 1, 'skipped' => 3]);
+        $this->assertDatabaseCount('leads', 2);
+        $this->assertCount(3, session('import_skipped_rows'));
+        $this->assertNull(Lead::where('book_title', 'Valid CSV Book')->firstOrFail()->assigned_to);
+        $this->assertDatabaseCount('lead_assignment_histories', 0);
+    }
+
+    public function test_csv_bom_is_supported_and_missing_headers_or_empty_files_do_not_create_leads(): void
+    {
+        $this->post(route('leads.direct.import.store'), ['brand_id' => $this->brand->id,
+            'lead_csv' => $this->csv("Book Title,Author Name\nBad Book,Author\n")])->assertSessionHasErrors('lead_csv');
+        $this->post(route('leads.direct.import.store'), ['brand_id' => $this->brand->id,
+            'lead_csv' => $this->csv("Book Title,Author Name,Phone Numbers\n")])->assertSessionHasErrors('lead_csv');
+        $this->assertDatabaseCount('leads', 0);
+        $this->post(route('leads.direct.import.store'), ['brand_id' => $this->brand->id,
+            'lead_csv' => $this->csv("\xEF\xBB\xBFBook Title,Author Name,Phone Numbers\nBOM Book,BOM Author,5551112222\n")])
+            ->assertSessionHasNoErrors()->assertSessionHas('import_summary', ['total' => 1, 'imported' => 1, 'skipped' => 0]);
+        $this->assertDatabaseHas('leads', ['book_title' => 'BOM Book', 'lead_source' => 'management']);
+    }
+
+    public function test_regular_csv_import_keeps_mined_source_even_if_direct_fields_are_submitted(): void
+    {
+        $csv = "Book Title,Author Name,Phone Numbers\nRegular CSV Book,Regular Author,5552221111\n";
+        $this->post(route('leads.import.store'), ['lead_csv' => $this->csv($csv), 'brand_id' => $this->other->id,
+            'lead_source' => 'management', 'assigned_to' => $this->agent->id])->assertSessionHasNoErrors();
+        $lead = Lead::firstOrFail();
+        $this->assertSame('mined', $lead->lead_source);
+        $this->assertEquals($this->manager->brand_id, $lead->brand_id);
+        $this->assertNull($lead->assigned_to);
+    }
+
+    public function test_commission_eligible_managers_in_other_departments_are_listed_and_can_receive_direct_leads(): void
+    {
+        $manager = $this->user('Manager', $this->brand, ['department' => 'Administration', 'is_commission_eligible' => true]);
+        $form = $this->get(route('leads.direct.create'))->assertOk();
+        $this->assertTrue($form->viewData('directAssignees')->contains('id', $manager->id));
+        $page = $this->get(route('leads.direct'))->assertOk();
+        $this->assertTrue($page->viewData('salesAssignees')->contains('id', $manager->id));
+        $first = $this->unassigned();
+        $this->post(route('leads.direct.assign'), ['lead_ids' => [$first->id], 'assigned_to' => $manager->id])->assertSessionHasNoErrors();
+        $this->assertEquals($manager->id, $first->fresh()->assigned_to);
+        $this->post(route('leads.direct.store'), $this->payload(['assigned_to' => $manager->id]))->assertSessionHasNoErrors();
+        $this->assertDatabaseHas('leads', ['book_title' => 'Direct Lead Book', 'assigned_to' => $manager->id]);
+        $manager->update(['is_commission_eligible' => false]);
+        $this->assertFalse($this->get(route('leads.direct'))->assertOk()->viewData('salesAssignees')->contains('id', $manager->id));
     }
 }

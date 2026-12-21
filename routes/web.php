@@ -460,6 +460,9 @@ Route::middleware('auth')->group(function () {
     Route::get('/leads/direct/create', [LeadController::class, 'createDirect'])->name('leads.direct.create');
     Route::post('/leads/direct', [LeadController::class, 'storeDirect'])->name('leads.direct.store');
     Route::post('/leads/direct/assign', [LeadController::class, 'assignDirect'])->name('leads.direct.assign');
+    Route::get('/leads/direct/import', [LeadController::class, 'directImportForm'])->name('leads.direct.import');
+    Route::post('/leads/direct/import', [LeadController::class, 'importDirect'])->name('leads.direct.import.store');
+    Route::get('/leads/direct/import/template', [LeadController::class, 'directImportTemplate'])->name('leads.direct.import.template');
     Route::get('/leads/sidebar-counts', [LeadController::class, 'sidebarCounts'])->name('leads.sidebar-counts');
     Route::get('/leads/my', [LeadController::class, 'myLeads'])->name('leads.my');
     Route::get('/leads/verification-queue', [LeadController::class, 'verificationQueue'])->name('leads.verification-queue');

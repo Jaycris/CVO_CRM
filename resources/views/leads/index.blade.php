@@ -52,7 +52,12 @@
             </div>
 
             @if (auth()->user()->canManageDirectLeads())
-                <a href="{{ route('leads.direct.create') }}" class="rounded-xl bg-zinc-950 px-5 py-3 text-sm font-semibold text-amber-100 shadow-sm hover:bg-black dark:bg-amber-400 dark:text-zinc-950">+ Add Direct Lead</a>
+                <div class="flex flex-wrap gap-2">
+                    @if ($isDirectPage)
+                        <a href="{{ route('leads.direct.import') }}" class="rounded-xl border border-amber-200 bg-amber-50 px-5 py-3 text-sm font-semibold text-amber-700 shadow-sm hover:bg-amber-100 dark:border-amber-400/30 dark:bg-amber-400/10 dark:text-amber-200">Import CSV</a>
+                    @endif
+                    <a href="{{ route('leads.direct.create') }}" class="rounded-xl bg-zinc-950 px-5 py-3 text-sm font-semibold text-amber-100 shadow-sm hover:bg-black dark:bg-amber-400 dark:text-zinc-950">+ Add Direct Lead</a>
+                </div>
             @endif
             @if ($canCreateLead && ($viewMode ?? 'all') === 'mine')
                 <div class="flex flex-wrap gap-2">
@@ -645,7 +650,7 @@
                                 @if ($isTeamLeadsPage)
                                     Reassign <span class="font-semibold" x-text="selectedLeadIds.length"></span> selected team lead(s) to one eligible sales user.
                                 @else
-                                    Assign <span class="font-semibold" x-text="selectedLeadIds.length"></span> selected unassigned lead(s) to one eligible sales user.
+                                    Assign <span class="font-semibold" x-text="selectedLeadIds.length"></span> selected unassigned lead(s) to one {{ $isDirectPage ? 'commission-eligible employee' : 'eligible sales user' }}.
                                 @endif
                             </p>
                         </div>
@@ -670,13 +675,13 @@
 
                         <div>
                             <label for="assigned_to" class="mb-2 block text-sm font-medium text-slate-700 dark:text-zinc-300">
-                                Eligible Sales User
+                                {{ $isDirectPage ? 'Commission-eligible Employee' : 'Eligible Sales User' }}
                             </label>
                             <select id="assigned_to"
                                     name="assigned_to"
                                     required
                                     class="w-full rounded-xl border-slate-300 px-4 py-3 text-sm shadow-sm focus:border-amber-500 focus:ring-amber-500 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100">
-                                <option value="">Select an eligible sales user</option>
+                                <option value="">{{ $isDirectPage ? 'Select an eligible employee' : 'Select an eligible sales user' }}</option>
                                 @foreach ($salesAssignees as $salesAssignee)
                                     <option value="{{ $salesAssignee->id }}">
                                         {{ $salesAssignee->first_name }} {{ $salesAssignee->last_name }} - {{ $salesAssignee->role?->name }}
@@ -688,7 +693,7 @@
 
                         @if ($salesAssignees->isEmpty())
                             <div class="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800 dark:border-amber-400/30 dark:bg-amber-400/10 dark:text-amber-200">
-                                No eligible sales users are available yet.
+                                {{ $isDirectPage ? 'No active, commission-eligible employees are available for your brands.' : 'No eligible sales users are available yet.' }}
                             </div>
                         @endif
 

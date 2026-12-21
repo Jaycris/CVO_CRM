@@ -42,7 +42,7 @@
                                 <option value="">Unassigned — assign later</option>
                                 @foreach ($directAssignees as $agent)
                                     @php($eligibleBrandIds = $directBrands->filter(fn ($brand) => \App\Support\BrandScope::canAccessBrand($agent, $brand->id))->pluck('id')->values()->all())
-                                    <option value="{{ $agent->id }}" x-bind:disabled="!@js($eligibleBrandIds).includes(Number(brand))" @selected((int) old('assigned_to') === $agent->id)>{{ $agent->first_name }} {{ $agent->last_name }}</option>
+                                    <option value="{{ $agent->id }}" x-bind:disabled="!@js($eligibleBrandIds).includes(Number(brand))" @selected((int) old('assigned_to') === $agent->id)>{{ $agent->first_name }} {{ $agent->last_name }} — {{ $agent->role?->name }}</option>
                                 @endforeach
                             </select>
                             <x-input-error :messages="$errors->get('assigned_to')" class="mt-2" />
